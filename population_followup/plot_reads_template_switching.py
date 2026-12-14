@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Template-switching graph of every telomeric read carrying one circle unit, one row per read.
+"""Template-switching graph of the telomeric reads carrying one circle unit, one row per read.
 
 Uses Find-dna-strings' own TemplateSwitchingStrategy (analysis, program defaults) and
 GraphTemplateSwitching.graph_alignment_analysis (drawing), i.e. the reference-mode template-switching
 graph, but each read gets its own right-pointing row (odd chr_index -> sign +1,
 y = 17 - (chr_index // 2) / 2), so there is no 32-chromosome-end limit. Reads are drawn in one block
-per sample, sorted by copy number.
+per sample, sorted by copy number (then length); --max-reads N draws only the first N of each sample.
 
 Each SOURCE is LABEL=FILE, where FILE is either
   - a population-search matches FASTA (<sample>_<unit>_perfect_search_matches.fasta; exact copies), or
@@ -15,7 +15,7 @@ Headers must carry 'copies=N' (both formats do).
 
 Usage (Find-dna-strings root on PYTHONPATH):
     python population_followup/plot_reads_template_switching.py --unit-seq SEQ | --units-tsv units.tsv --unit NAME
-        --out OUT_PREFIX [--title TEXT] LABEL=FILE[:FAMILY] [LABEL=FILE[:FAMILY] ...]
+        --out OUT_PREFIX [--title TEXT] [--max-reads N] LABEL=FILE[:FAMILY] [LABEL=FILE[:FAMILY] ...]
 Writes OUT_PREFIX.png and OUT_PREFIX_rows.tsv (row -> read id, copies, length, segments)."""
 import argparse
 import re
@@ -35,6 +35,8 @@ ap.add_argument("--units-tsv", help="units.tsv from build_units.py (name, sample
 ap.add_argument("--unit", help="unit name to take from --units-tsv")
 ap.add_argument("--out", required=True, help="output prefix")
 ap.add_argument("--title", default="", help="text placed before the standard title")
+ap.add_argument("--max-reads", type=int, default=0,
+                help="draw only the first N reads of each sample, most copies first (default 0 = all)")
 args = ap.parse_args()
 
 if args.unit_seq:
@@ -74,15 +76,16 @@ for src in args.sources:
     label, spec = src.split("=", 1)
     recs = sorted(read_source(spec), key=lambda r: (-r[1], -len(r[2])))
     if recs:
-        sections.append((label, recs))
+        shown = recs[:args.max_reads] if args.max_reads > 0 else recs
+        sections.append((label, shown, len(recs)))
 if not sections:
     sys.exit(f"{UNIT}: no reads in any source - no graph")
 
 telomeres = [TelomereSequence(survivor_name=label, sequence=s.upper(), chromosome_end_id=rid, analysis=None)
-             for label, recs in sections for rid, _, s in recs]
+             for label, recs, _ in sections for rid, _, s in recs]
 TemplateSwitchingStrategy(telomeres, PATTERN, cfg).execute()
 
-n_rows = sum(len(r) for _, r in sections) + 3 * len(sections)
+n_rows = sum(len(r) for _, r, _ in sections) + 3 * len(sections)
 grapher = GraphTemplateSwitching([], PATTERN, cfg)
 grapher.fig.set_size_inches(16, max(4, 0.14 * n_rows))
 grapher.ax.clear()
@@ -93,8 +96,9 @@ LABEL_X = 260
 k, it = 0, iter(telomeres)
 with open(f"{args.out}_rows.tsv", "w") as tsv:
     tsv.write("row\tsample\tread_id\tcopies\tlength_bp\tn_segments\n")
-    for label, recs in sections:
-        grapher.ax.text(LABEL_X, 17 - k / 2, f"{label}:  {len(recs)} reads with {UNIT}",
+    for label, recs, n_total in sections:
+        shown = f"{len(recs)} reads" if len(recs) == n_total else f"top {len(recs)} of {n_total} reads (most copies)"
+        grapher.ax.text(LABEL_X, 17 - k / 2, f"{label}:  {shown} with {UNIT}",
                         ha="right", va="center", fontsize=6, fontweight="bold")
         k += 2
         for row, (rid, copies, s) in enumerate(recs, 1):
@@ -109,8 +113,9 @@ with open(f"{args.out}_rows.tsv", "w") as tsv:
 
 grapher.ax.set_ylim(17 - k / 2 - 0.5, 17 + 0.75)
 grapher.ax.set_xlim(-1100, grapher.max_x + grapher.perfect_arrow_distance * 1.5)
-grapher.ax.set_title(f"{args.title + ': ' if args.title else ''}every read with {UNIT} ({len(PATTERN)} bp) - template "
+which = f"top {args.max_reads} reads per sample" if args.max_reads > 0 else "every read"
+grapher.ax.set_title(f"{args.title + ': ' if args.title else ''}{which} with {UNIT} ({len(PATTERN)} bp) - template "
                      "switching (teal = continuous copy of the unit, blue tick = one unit length, "
                      "+/-N = jump within the unit, gold/purple/red = ins/del/mismatch)", fontsize=6)
 grapher.fig.savefig(f"{args.out}.png", dpi=300, bbox_inches="tight")
-print(f"{UNIT}: {len(telomeres)} reads in {len(sections)} samples -> {args.out}.png")
+print(f"{UNIT}: {len(telomeres)} of {sum(n for _, _, n in sections)} reads drawn, {len(sections)} samples -> {args.out}.png")
